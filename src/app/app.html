@@ -1,3 +1,30 @@
+@if (actualizacion.disponible() && !avisoCerrado()) {
+  <div role="alert" class="sticky top-0 z-50 flex items-center justify-between gap-3 bg-sky-50 border-b border-sky-200 text-sky-800 px-4 py-2">
+    <div class="min-w-0">
+      <p class="text-sm font-semibold">Hay una nueva versión disponible.</p>
+      <p class="text-xs">Se cerrará tu sesión para actualizar.</p>
+    </div>
+    <div class="flex items-center gap-2 shrink-0">
+      <button
+        type="button"
+        (click)="actualizacion.actualizarAhora()"
+        aria-label="Actualizar ahora (cierra la sesión y recarga la aplicación)"
+        class="bg-sky-600 text-white text-sm font-semibold px-3 py-1.5 rounded-lg hover:bg-sky-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2"
+      >
+        Actualizar ahora
+      </button>
+      <button
+        type="button"
+        (click)="avisoCerrado.set(true)"
+        aria-label="Cerrar aviso"
+        class="h-8 w-8 rounded-lg text-sky-700 hover:bg-sky-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      >
+        &times;
+      </button>
+    </div>
+  </div>
+}
+
 @if (showLayout()) {
   <div class="flex min-h-screen bg-gray-50">
     <app-sidenav />

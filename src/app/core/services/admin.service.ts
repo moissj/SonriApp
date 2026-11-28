@@ -93,6 +93,13 @@ export class AdminService {
     if (error) throw error;
   }
 
+  /** Reabre 24 h la ventana de edición de una evolución; devuelve el nuevo editable_hasta (ISO) */
+  async desbloquearEvolucion(id: string): Promise<string> {
+    const { data, error } = await supabase.rpc('desbloquear_evolucion', { p_id: id });
+    if (error) throw error;
+    return data as string;
+  }
+
   /**
    * Crea una cuenta de odontólogo invocando la Edge Function segura.
    * El cliente NUNCA crea el usuario directamente.

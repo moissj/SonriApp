@@ -1,12 +1,17 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { signal } from '@angular/core';
 import { App } from './app';
+import { ActualizacionService } from './core/services/actualizacion.service';
 
 describe('App', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [App],
-      providers: [provideRouter([])],
+      providers: [
+        provideRouter([]),
+        { provide: ActualizacionService, useValue: { disponible: signal(false), actualizarAhora: () => Promise.resolve() } },
+      ],
     }).compileComponents();
   });
 

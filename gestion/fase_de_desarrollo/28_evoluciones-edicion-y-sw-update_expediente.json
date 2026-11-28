@@ -1,0 +1,76 @@
+{
+  "plan": "28_evoluciones-edicion-y-sw-update",
+  "version": 1,
+  "fecha": "2026-11-28",
+  "alcance": "DOS features en una sesion. (A) Evoluciones: permitir elegir la FECHA de la consulta (hoy por defecto, permite fechas pasadas) al crear, y EDITAR una evolucion dentro de una ventana de 24h desde su creacion; pasada la ventana queda bloqueada. El super_admin puede REABRIR una ventana de 24h sobre una evolucion concreta (por id) sin leer datos clinicos. (B) Notificacion de actualizacion PWA: cuando el Service Worker detecta una nueva version desplegada, mostrar al usuario un aviso en pantalla con boton 'Actualizar ahora'; al pulsarlo se cierra la sesion y se activa la nueva version recargando. Fuera de alcance: versionado/historial de ediciones por campo, auditoria detallada mas alla de created_at/editable_hasta, pantalla admin para navegar evoluciones ajenas (prohibido por regla: super_admin no lee datos clinicos).",
+  "decisiones_usuario": {
+    "alcance": "Ambas features en esta sesion, un solo tracker (28).",
+    "modelo_edicion": "Editable 24h desde creacion. super_admin puede reabrir otra ventana de 24h por evolucion.",
+    "fecha_consulta": "El usuario puede registrar evoluciones antiguas eligiendo la fecha (campo fecha). created_at sigue siendo el timestamp de servidor real e inmutable.",
+    "actualizar_ahora": "Boton -> logout (AuthService.logout) + activar update + recarga a la ultima version."
+  },
+  "modelo_datos": {
+    "principio": "ADITIVO e idempotente. Separacion limpia: 'fecha' = fecha clinica de la consulta (editable, puede ser pasada); 'created_at' = timestamp de servidor inmutable; 'editable_hasta' = fin de la ventana de edicion (controla bloqueo, solo escribible via RPC de admin).",
+    "alter_historias_clinicas": "ADD COLUMN IF NOT EXISTS editable_hasta timestamptz. Backfill existentes = created_at + interval '24 hours' (solo filas con editable_hasta null). Luego SET DEFAULT now() + interval '24 hours' y SET NOT NULL. El orden importa: add sin default -> backfill -> set default/not null, para que las filas viejas NO queden editables 24h desde la migracion.",
+    "reversibilidad": "DROP COLUMN editable_hasta + restaurar policy UPDATE previa + DROP FUNCTION desbloquear_evolucion recupera el estado previo. No se pierde ninguna narrativa clinica.",
+    "indices": "Ninguno (YAGNI). editable_hasta no se filtra en listados, solo se compara en la fila ya cargada."
+  },
+  "rls_seguridad": {
+    "update_policy": "REEMPLAZA 'historias: actualizar propias'. drop policy if exists -> create policy for update using (odontologo_id = auth.uid() and public.is_cuenta_activa() and now() < editable_hasta) with check (odontologo_id = auth.uid() and public.is_cuenta_activa()). La condicion de tiempo va SOLO en USING (no en WITH CHECK) para no fallar al recomprobar en el limite.",
+    "proteccion_ventana": "El odontologo NO debe poder fijar editable_hasta ni en UPDATE ni en INSERT. Privilegios por columna en AMBAS operaciones: revoke update+insert de authenticated y grant por columna (update: fecha,motivo_consulta,diagnostico,notas_clinicas,cie10_codigo; insert: +paciente_id,odontologo_id). Asi editable_hasta/created_at/id quedan a cargo de sus defaults de servidor y editable_hasta solo lo mueve la RPC de desbloqueo. (Hallazgo verificador: sin el blindaje de INSERT, un odontologo via REST crudo podia auto-otorgarse ventana ilimitada.) Idempotente.",
+    "rpc_desbloqueo": "create or replace function public.desbloquear_evolucion(p_id uuid) returns timestamptz language plpgsql security definer set search_path = public. Valida if not public.is_super_admin() then raise exception '42501'. update historias_clinicas set editable_hasta = now() + interval '24 hours' where id = p_id returning editable_hasta; si null -> raise 'P0002' (no encontrada). Devuelve SOLO el timestamp (cero datos clinicos). revoke execute from public, anon; grant execute to authenticated (la funcion gatea por is_super_admin internamente).",
+    "fail_closed": "Sin sesion o fuera de ventana -> UPDATE afecta 0 filas (RLS), nunca error que revele existencia. Caller no admin en la RPC -> excepcion 42501.",
+    "datos_sensibles": "La RPC no expone columnas clinicas. Ningun dato de paciente en logs/errores. Tests con datos sinteticos."
+  },
+  "contrato_campos": [
+    { "tabla": "historias_clinicas", "campo": "editable_hasta", "tipo": "timestamptz", "nulable": false, "default": "now() + interval '24 hours'", "escribible_cliente": false }
+  ],
+  "rpc": [
+    { "nombre": "desbloquear_evolucion", "args": "p_id uuid", "returns": "timestamptz", "seguridad": "security definer, gatea is_super_admin()", "cliente": "supabase.rpc('desbloquear_evolucion', { p_id })" }
+  ],
+  "tipos_ts": {
+    "HistoriaClinica": "agregar editable_hasta: string (ISO timestamptz).",
+    "NuevaHistoria": "agregar fecha?: string (YYYY-MM-DD); si se omite, BD usa current_date.",
+    "addHistoria": "incluir fecha en el insert solo si viene (no mandar null para no pisar el default).",
+    "updateHistoria": "NUEVO metodo: updateHistoria(id, cambios) donde cambios = Pick fecha|motivo_consulta|diagnostico|notas_clinicas|cie10_codigo. UPDATE ... eq('id', id). Reporta error real; nunca success silencioso. RLS bloquea si fuera de ventana (0 filas -> tratar como 'bloqueada/expirada').",
+    "desbloquearEvolucion": "NUEVO (admin): desbloquearEvolucion(id): Promise<string> -> supabase.rpc. Devuelve nuevo editable_hasta."
+  },
+  "funciones_puras": {
+    "ruta": "src/app/features/historias-clinicas/evoluciones/funciones/ventana-edicion.funcion.ts (con .spec.ts)",
+    "fn": "esEditable(editableHasta: string, ahora: Date = new Date()): boolean => new Date(editableHasta) > ahora.",
+    "por_que": "logica de bloqueo probable sin montar el componente; reusada por template (computed)."
+  },
+  "frontend_evoluciones": {
+    "archivo": "src/app/features/historias-clinicas/evoluciones/evoluciones.ts + .html",
+    "fecha_en_form": "Agregar control 'fecha' (nonNullable) al form, tipo date input, default = hoy en America/Bogota formato YYYY-MM-DD. Reemplaza el texto fijo 'Fecha: hoy'. Enviar fecha a addHistoria.",
+    "edicion": "Reusar el MISMO form para editar. Senal editandoId: string|null. Boton 'Editar' visible en cada tarjeta SOLO si esEditable(h.editable_hasta) (computed/por item). Al editar: precargar form con los valores de la entrada (incl. fecha y cie10 via 'valor' del codigo-buscador). Guardar -> updateHistoria -> actualizar la senal historias (reemplazar item por referencia nueva, OnPush). Cancelar limpia editandoId y form.",
+    "bloqueo_ui": "Si !esEditable: no mostrar boton editar; mostrar etiqueta discreta 'Bloqueada para edicion' y, para que el usuario pueda pedir desbloqueo, permitir copiar el id de la evolucion (texto pequeno o boton copiar). @if es UX, el control real es RLS.",
+    "backdating": "El input date permite fechas pasadas (sin max que impida pasado). Evitar fechas futuras (max = hoy) por sensatez clinica.",
+    "reglas": "OnPush + signals; sin getters que creen arrays; track por h.id; boton submit [disabled]=saving; fechas America/Bogota sin medianoche local; archivo <= 200 lineas, funciones <= 30. Sin PII en logs."
+  },
+  "frontend_admin_desbloqueo": {
+    "archivo": "src/app/features/admin/admin.ts + .html + src/app/core/services/admin.service.ts",
+    "accion": "Agregar accion 'Desbloquear evolucion' (solo super_admin, que ya es el guard de la pantalla admin). Un input para pegar el id (UUID) de la evolucion + boton. Llama adminService.desbloquearEvolucion(id) -> rpc. Muestra confirmacion (nueva fecha/hora de expiracion) o error. NO muestra ningun dato clinico (solo el id que el odontologo comparte y el timestamp resultante).",
+    "por_que": "Respeta multi-consultorio-alcance: super_admin no lee historias; solo reabre la ventana por id."
+  },
+  "frontend_sw_update": {
+    "servicio": "src/app/core/services/actualizacion.service.ts (NUEVO). Inyecta SwUpdate (@angular/service-worker). Si !isEnabled -> no-op (dev). Suscribe versionUpdates filtrando type==='VERSION_READY' -> set signal disponible=true. Exponer readonly disponible=signal; metodo actualizarAhora(): await auth.logout(); await swUpdate.activateUpdate(); document.location.reload(). Liberar suscripcion (takeUntilDestroyed o unsubscribe). Opcional: checkForUpdate periodico (setInterval ~ cada 6h) para apps de larga sesion; mantenerlo simple.",
+    "ui": "Componente/aviso global en el shell (app.ts o el layout raiz). Banner/toast fijo (reusar estilo de 'alert' o un banner Tailwind simple) visible cuando actualizacionService.disponible(): texto 'Hay una nueva version disponible' + boton 'Actualizar ahora' -> actualizarAhora(). Accesible: role=alert, boton con foco visible y aria-label. No bloquear la app (no modal que impida trabajar); permitir posponer cerrando el banner (reaparece en el proximo arranque igualmente).",
+    "wire": "Instanciar/inyectar el servicio en el componente raiz para que la suscripcion viva toda la sesion. El banner se renderiza una vez en el layout raiz, no por pantalla.",
+    "advertencia_logout": "El boton cierra sesion y recarga: es accion con efecto. El texto del boton y un subtexto deben dejar claro que se cerrara la sesion. (Decidido por el usuario: cerrar sesion al actualizar.)"
+  },
+  "manual": "Actualizar/añadir pagina de manual de la pantalla de Evoluciones (fecha editable + ventana 24h + bloqueo + como pedir desbloqueo) y una nota del aviso de actualizacion. Tier barrido redacta, razonamiento revisa.",
+  "gates": ["npx tsc --noEmit -p tsconfig.app.json", "npm run build", "npm test -- --watch=false", "node tools/agentes/sincronizar.mjs --check"],
+  "vectores_prueba": [
+    { "fn": "esEditable", "in": { "editableHasta": "+1h", "ahora": "now" }, "out": true },
+    { "fn": "esEditable", "in": { "editableHasta": "-1m", "ahora": "now" }, "out": false },
+    { "caso": "addHistoria con fecha pasada", "esperado": "fila con fecha = la elegida, created_at = ahora servidor (dato sintetico)" },
+    { "caso": "updateHistoria dentro de ventana", "esperado": "campos actualizados; editable_hasta sin cambios (no editable por cliente)" },
+    { "caso": "updateHistoria fuera de ventana", "esperado": "0 filas por RLS -> el service lo reporta como bloqueada, no como exito" },
+    { "caso": "cliente intenta set editable_hasta", "esperado": "rechazado por falta de privilegio de columna" },
+    { "caso": "desbloquear_evolucion como odontologo", "esperado": "excepcion 42501 (no autorizado)" },
+    { "caso": "desbloquear_evolucion como super_admin", "esperado": "editable_hasta = now()+24h; devuelve timestamp" },
+    { "caso": "SwUpdate VERSION_READY", "esperado": "disponible()=true; actualizarAhora llama logout+activate+reload" }
+  ],
+  "criterio_terminado": "Evoluciones permite elegir fecha (incl. pasadas) y editar dentro de 24h con bloqueo posterior; super_admin reabre ventana por id sin ver datos clinicos; aviso de actualizacion PWA aparece con 'Actualizar ahora' que cierra sesion y actualiza; RLS fail-closed y editable_hasta no escribible por cliente; gates en verde; manual actualizado; verificador sin hallazgos criticos."
+}

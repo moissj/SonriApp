@@ -15,12 +15,14 @@ export interface HistoriaClinica {
   /** Derivado del embed `catalogo_cie10`; no se persiste */
   cie10_descripcion?: string | null;
   created_at?: string;
+  /** Fin de la ventana de edición (ISO); solo lo extiende el super_admin vía RPC */
+  editable_hasta: string;
 }
 
 export type NuevaHistoria = Pick<
   HistoriaClinica,
   'motivo_consulta' | 'diagnostico' | 'notas_clinicas' | 'cie10_codigo'
->;
+> & { fecha?: string };
 
 /** Datos de identificación del paciente para la cabecera de la historia clínica */
 export interface CabeceraPaciente {
@@ -92,7 +94,35 @@ export class HistoriasClinicasService {
         diagnostico: entrada.diagnostico,
         notas_clinicas: entrada.notas_clinicas,
         cie10_codigo: entrada.cie10_codigo ?? null,
+        // Solo si viene: null/undefined pisaría el default current_date
+        ...(entrada.fecha ? { fecha: entrada.fecha } : {}),
       })
+      .select()
+      .single();
+
+    if (error) throw error;
+    return data as HistoriaClinica;
+  }
+
+  /** Edita una evolución. Fuera de ventana RLS devuelve 0 filas y `.single()` lanza error. */
+  async updateHistoria(
+    id: string,
+    cambios: {
+      fecha?: string;
+      motivo_consulta: string;
+      diagnostico: string | null;
+      notas_clinicas: string | null;
+      cie10_codigo: string | null;
+    },
+  ): Promise<HistoriaClinica> {
+    const user = this.auth.user();
+    if (!user) throw new Error('No hay usuario autenticado.');
+
+    const { data, error } = await supabase
+      .from('historias_clinicas')
+      .update({ ...cambios })
+      .eq('id', id)
+      .eq('odontologo_id', user.id)
       .select()
       .single();
 

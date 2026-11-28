@@ -215,6 +215,33 @@ export class AdminComponent {
     }
   }
 
+  // --- Desbloqueo de evolución (solo id; sin datos clínicos) ---
+  readonly evolucionId = new FormControl('', { nonNullable: true });
+  readonly desbloqueando = signal(false);
+  readonly desbloqueoOk = signal<string | null>(null);
+  readonly desbloqueoError = signal<string | null>(null);
+
+  async desbloquearEvolucion(): Promise<void> {
+    const id = this.evolucionId.value.trim();
+    this.desbloqueoOk.set(null);
+    this.desbloqueoError.set(null);
+    if (!id) {
+      this.desbloqueoError.set('Pega el id de la evolución.');
+      return;
+    }
+    this.desbloqueando.set(true);
+    try {
+      this.desbloqueoOk.set(await this.adminService.desbloquearEvolucion(id));
+      this.evolucionId.reset('');
+    } catch (err: any) {
+      this.desbloqueoError.set(
+        err?.code === '42501' ? 'No autorizado.' : err?.code === 'P0002' ? 'Evolución no encontrada.' : 'No se pudo desbloquear la evolución.',
+      );
+    } finally {
+      this.desbloqueando.set(false);
+    }
+  }
+
   closeNueva(): void {
     this.nuevaModal()?.close();
   }

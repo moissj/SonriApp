@@ -16,6 +16,7 @@ import { CardComponent } from '../../../shared/components/card/card';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state';
 import { CodigoBuscadorComponent } from '../../../shared/components/codigo-buscador/codigo-buscador';
 import { Cie10Service } from '../../../core/services/cie10.service';
+import { esEditable } from './funciones/ventana-edicion.funcion';
 
 @Component({
   selector: 'app-evoluciones',
@@ -46,9 +47,15 @@ export class EvolucionesComponent implements OnInit {
   /** Id de la entrada expandida (tarjeta colapsable) */
   readonly expandedId = signal<string | null>(null);
 
-  readonly hoy = new Date();
+  /** Evolución en edición (null = creando) */
+  readonly editandoId = signal<string | null>(null);
+
+  /** Hoy en America/Bogota como YYYY-MM-DD (sin desfase de medianoche UTC) */
+  readonly hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+  readonly esEditable = esEditable;
 
   readonly form = this.fb.nonNullable.group({
+    fecha: [this.hoy, [Validators.required]],
     motivo_consulta: ['', [Validators.required, Validators.maxLength(200)]],
     diagnostico: [''],
     notas_clinicas: [''],
@@ -62,8 +69,9 @@ export class EvolucionesComponent implements OnInit {
     this.loading.set(true);
     try {
       this.historias.set(await this.historiasService.getHistorias(this.pacienteId()));
-    } catch (err) {
-      console.error('Error cargando evoluciones:', err);
+    } catch (err: any) {
+      // Solo code/message: el objeto crudo de PostgREST puede traer valores de campos clínicos
+      console.error('Error cargando evoluciones:', err?.code ?? err?.message ?? 'desconocido');
       this.error.set('No se pudieron cargar las evoluciones.');
     } finally {
       this.loading.set(false);
@@ -72,7 +80,36 @@ export class EvolucionesComponent implements OnInit {
 
   toggleForm(): void {
     this.showForm.update((v) => !v);
-    if (!this.showForm()) this.form.reset();
+    if (!this.showForm()) this.cerrarForm();
+  }
+
+  private cerrarForm(): void {
+    this.form.reset();
+    this.cie10.set(null);
+    this.editandoId.set(null);
+    this.showForm.set(false);
+  }
+
+  editar(h: HistoriaClinica): void {
+    this.error.set(null);
+    this.editandoId.set(h.id);
+    this.form.reset({
+      fecha: h.fecha,
+      motivo_consulta: h.motivo_consulta,
+      diagnostico: h.diagnostico ?? '',
+      notas_clinicas: h.notas_clinicas ?? '',
+    });
+    this.cie10.set(h.cie10_codigo ? { codigo: h.cie10_codigo, descripcion: h.cie10_descripcion ?? '' } : null);
+    this.showForm.set(true);
+  }
+
+  /** Copia el id para pedir el desbloqueo al administrador */
+  async copiarId(id: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(id);
+    } catch {
+      this.error.set('No se pudo copiar el id.');
+    }
   }
 
   toggleExpand(id: string): void {
@@ -87,23 +124,33 @@ export class EvolucionesComponent implements OnInit {
 
     this.saving.set(true);
     this.error.set(null);
+    const editId = this.editandoId();
     try {
-      const { motivo_consulta, diagnostico, notas_clinicas } = this.form.getRawValue();
-      const nueva = await this.historiasService.addHistoria(this.pacienteId(), {
+      const { fecha, motivo_consulta, diagnostico, notas_clinicas } = this.form.getRawValue();
+      const datos = {
+        fecha,
         motivo_consulta,
         diagnostico: diagnostico.trim() || null,
         notas_clinicas: notas_clinicas.trim() || null,
         cie10_codigo: this.cie10()?.codigo ?? null,
-      });
-      // Insertar al inicio (orden cronológico inverso); la descripción viene del código elegido
-      const conDescripcion = { ...nueva, cie10_descripcion: this.cie10()?.descripcion ?? null };
-      this.historias.update((prev) => [conDescripcion, ...prev]);
-      this.form.reset();
-      this.cie10.set(null);
-      this.showForm.set(false);
-    } catch (err) {
-      console.error('Error guardando evolución:', err);
-      this.error.set('No se pudo guardar la entrada. Intenta de nuevo.');
+      };
+      const guardada = editId
+        ? await this.historiasService.updateHistoria(editId, datos)
+        : await this.historiasService.addHistoria(this.pacienteId(), datos);
+      // La descripción viene del código elegido
+      const item = { ...guardada, cie10_descripcion: this.cie10()?.descripcion ?? null };
+      this.historias.update((prev) =>
+        editId ? prev.map((x) => (x.id === editId ? item : x)) : [item, ...prev],
+      );
+      this.cerrarForm();
+    } catch (err: any) {
+      // Solo code/message: evitar eco de valores clínicos en logs (datos-sensibles-salud)
+      console.error('Error guardando evolución:', err?.code ?? err?.message ?? 'desconocido');
+      this.error.set(
+        editId
+          ? 'No se pudo editar. La ventana de edición (24 h) pudo expirar; pide al administrador que la reabra.'
+          : 'No se pudo guardar la entrada. Intenta de nuevo.',
+      );
     } finally {
       this.saving.set(false);
     }
